@@ -1,0 +1,11 @@
+{
+  "name": "sage",
+  "version": "1.0.0",
+  "description": "SAGE — Success-driven Autonomous Generation Engine. A framework for LLM-driven algorithm synthesis where humans define success and the agent discovers everything else.",
+  "skills": [
+    {
+      "name": "sage",
+      "path": "../SKILL.md"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+[project]
+name = "sage"
+version = "1.0.0"
+description = "SAGE — Success-driven Autonomous Generation Engine"
+requires-python = ">=3.10"
+dependencies = [
+    "pytest>=7.0",
+    "pytest-json-report>=1.5",
+]
+
+[project.scripts]
+sage-run = "sage_runner:main"
+sage-init = "sage_init:main"
