@@ -218,8 +218,8 @@ function parseDecision(xml) {
       optionRefs.push({ file: refMatch[1], lines: refMatch[2] });
     }
 
-    // Clean description (remove ref tags)
-    const description = optionBody.replace(/<ref[^/]*\/>/g, '').trim();
+    // Clean description (remove ref tags — may span multiple lines)
+    const description = optionBody.replace(/<ref[\s\S]*?\/>/g, '').trim();
 
     options.push({
       key: optMatch[1],
