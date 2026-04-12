@@ -1,0 +1,37 @@
+[
+  {
+    "name": "test-results",
+    "match": { "tool": "Bash", "inputPattern": "sage_runner|pytest" },
+    "action": { "classify": "test-result", "visible": true, "card": "test-result" }
+  },
+  {
+    "name": "file-diff",
+    "match": { "tool": "Edit" },
+    "action": { "classify": "diff", "visible": true, "card": "diff" }
+  },
+  {
+    "name": "file-write",
+    "match": { "tool": "Write" },
+    "action": { "classify": "file-write", "visible": true, "card": "diff" }
+  },
+  {
+    "name": "bash-command",
+    "match": { "tool": "Bash" },
+    "action": { "classify": "command", "visible": false }
+  },
+  {
+    "name": "file-read",
+    "match": { "tool": "Read" },
+    "action": { "classify": "file-content", "visible": false }
+  },
+  {
+    "name": "file-search",
+    "match": { "tool": "Glob" },
+    "action": { "classify": "search", "visible": false }
+  },
+  {
+    "name": "content-search",
+    "match": { "tool": "Grep" },
+    "action": { "classify": "search", "visible": false }
+  }
+]
