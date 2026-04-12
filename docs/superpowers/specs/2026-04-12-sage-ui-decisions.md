@@ -36,3 +36,17 @@ These were made by the agent after user signed off. **Review these.**
 19. **Spec structure**: Combined all four design sections into a single spec file rather than separate docs. Rationale: easier to review as one document, sections are interdependent.
 
 20. **Implementation approach**: Will scaffold with Vite + React, implement server-side first (session manager, evidence pipeline), then frontend. Rationale: server is the harder part — frontend is straightforward once the data flow works.
+
+## Decisions Made During Implementation
+
+21. **Spawn-per-turn pattern**: Changed from persistent subprocess with `--input-format stream-json` to spawning a new `claude --print` process per user message, using `--resume` for follow-ups. Rationale: the `--input-format stream-json` approach didn't produce responses (hung indefinitely). The CLI prompt arg approach works reliably.
+
+22. **Temp file output workaround**: On Windows, Node.js `spawn()` with piped stdio doesn't receive output from claude.exe (confirmed: `spawnSync` and `stdio: 'inherit'` work, but async pipe doesn't). Workaround: redirect output to a temp file via bash and poll it every 200ms. This works reliably on Windows with Git Bash.
+
+23. **Dark theme default**: Used dark gray color scheme (gray-900 bg, gray-100 text) throughout. Rationale: most developers prefer dark themes, and the reference claudecodeui also uses dark mode.
+
+24. **Zustand over Redux/Context**: Used Zustand for state management (sessionStore, artifactStore). Rationale: minimal boilerplate, works well with React 18, used successfully in claudecodeui reference.
+
+25. **No syntax highlighting library in v1**: Deferred react-syntax-highlighter integration. Evidence viewer and artifact list use plain `<pre>` with monospace text. Rationale: get the core working first, add polish later.
+
+26. **CLI command requires `--verbose` flag**: Discovered that `--output-format stream-json` requires `--verbose` when used with `--print`. Updated all invocations accordingly.
