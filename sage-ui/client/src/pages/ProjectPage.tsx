@@ -141,10 +141,12 @@ export default function ProjectPage() {
               />
               <ChatInput
                 onSend={handleSendMessage}
-                disabled={currentStatus === 'closed'}
+                disabled={currentStatus === 'closed' || currentStatus === 'active'}
                 placeholder={
                   currentStatus === 'closed'
                     ? 'Session ended. Open a new session.'
+                    : currentStatus === 'active'
+                    ? 'Waiting for response...'
                     : openTabs.length === 0
                     ? 'Click + to start a new session'
                     : undefined

@@ -3,6 +3,9 @@ import { useSessionStore } from '../stores/sessionStore';
 import type { StreamEvent, ChatMessage, SageCard } from '../types';
 import { v4 as uuidv4 } from 'uuid';
 
+// Track which sessions have shown the init message (avoid duplicates)
+const initShown = new Set<string>();
+
 export function useWebSocket() {
   const wsRef = useRef<WebSocket | null>(null);
   const { addMessage, addArtifact, setSessionStatus } =
@@ -46,16 +49,7 @@ export function useWebSocket() {
 
     switch (event.type) {
       case 'session_created':
-        setSessionStatus(sessionId, 'active');
-        break;
-
-      case 'processing_started':
-        setSessionStatus(sessionId, 'active');
-        break;
-
-      case 'turn_complete':
-        // Turn is done — session is idle, ready for next message
-        setSessionStatus(sessionId, 'connecting'); // "idle" state
+        setSessionStatus(sessionId, 'connecting');
         break;
 
       case 'session_closed':
@@ -69,7 +63,6 @@ export function useWebSocket() {
         break;
 
       case 'assistant': {
-        // Claude Code sends assistant messages with content blocks
         const content = event.message?.content;
         if (!content || !Array.isArray(content)) break;
 
@@ -91,7 +84,6 @@ export function useWebSocket() {
           }
         }
 
-        // Always create a new assistant message for each assistant event
         if (textContent || cards.length > 0) {
           const msg: ChatMessage = {
             id: uuidv4(),
@@ -108,12 +100,14 @@ export function useWebSocket() {
 
       case 'result':
         // Turn complete — session is idle, ready for next message
-        setSessionStatus(sessionId, 'connecting'); // "idle" state
+        setSessionStatus(sessionId, 'connecting');
         break;
 
       case 'system':
-        // System events (init, hooks) — mostly ignore, but could show init info
-        if (event.subtype === 'init') {
+        // Show init message only once per session
+        if (event.subtype === 'init' && !initShown.has(sessionId)) {
+          initShown.add(sessionId);
+          setSessionStatus(sessionId, 'connecting');
           addMessage(sessionId, {
             id: uuidv4(),
             role: 'system',
@@ -145,6 +139,8 @@ export function useWebSocket() {
   }, [send]);
 
   const sendMessage = useCallback((sessionId: string, content: string) => {
+    // Mark session as active (disables input until turn completes)
+    setSessionStatus(sessionId, 'active');
     // Add user message to store immediately
     addMessage(sessionId, {
       id: uuidv4(),
@@ -153,7 +149,7 @@ export function useWebSocket() {
       timestamp: new Date().toISOString(),
     });
     send({ type: 'send_message', sessionId, content });
-  }, [send, addMessage]);
+  }, [send, addMessage, setSessionStatus]);
 
   const abortSession = useCallback((sessionId: string) => {
     send({ type: 'abort_session', sessionId });
