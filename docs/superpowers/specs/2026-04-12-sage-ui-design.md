@@ -37,20 +37,17 @@ Claude Code CLI (--output-format stream-json)
 
 ### Session Manager
 
-- Spawns `claude --print --input-format stream-json --output-format stream-json --verbose` as a child process in the project directory
-- Input format: `{"type":"user_message","content":"..."}` written to stdin
-- Output format: JSONL with event types: `system` (init, hooks), `assistant` (content blocks including text and tool_use), `result` (final summary)
-- Resumes sessions via `claude --print --resume {session-id} --input-format stream-json --output-format stream-json --verbose`
-- Pipes the JSON stream to the Evidence Pipeline and WebSocket
-- Receives user messages from the WebSocket and writes to Claude's stdin as `user_message` JSON
-- Tracks active/past sessions per project, extracts `session_id` from the `system/init` event
+Uses `@anthropic-ai/claude-agent-sdk` directly (no subprocess). The SDK's `query()` function returns an `AsyncGenerator<SDKMessage>` for real-time streaming.
+
+- Calls `query({ prompt, options: { cwd, resume, permissionMode, ... } })`
+- Iterates the async generator: `for await (const message of queryInstance) { ... }`
+- Resumes sessions via `options.resume = claudeSessionId`
+- Forwards SDK messages through the Evidence Pipeline to WebSocket clients
+- Supports abort via `AbortController`
+- Tracks active/past sessions per project, extracts `session_id` from system init messages
 - Persists session metadata to `.sage/sessions.json` in the project directory
 
-When user clicks a decision option, the wrapper sends:
-```json
-{"type":"user_message","content":"I choose option B: Restructure prompt to storytelling"}
-```
-When user types a custom message, it's sent as-is in the same format.
+When user clicks a decision option, the server calls `sendMessage(sessionId, "I choose option B: ...")`. When user types a custom message, same mechanism.
 
 ### Evidence Pipeline
 
@@ -289,7 +286,7 @@ This is opt-in per card (a "annotate" button on log viewers).
 ## Tech Stack
 
 - **Frontend:** React 18 + TypeScript + Tailwind CSS + Vite
-- **Backend:** Node.js + Express + WebSocket (ws library)
+- **Backend:** Node.js + Express + WebSocket (ws library) + @anthropic-ai/claude-agent-sdk
 - **No database:** All state in JSON files (`.sage/` directories)
 - **No authentication:** User secures access via Tailscale
 - **Deployment:** Independent server per machine (local PC, cloud VM)

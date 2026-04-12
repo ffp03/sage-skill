@@ -15,6 +15,7 @@ const runTest = async () => {
 
   const ws = new WebSocket('ws://localhost:3001');
   let sessionId = null;
+  let gotAssistantMessage = false;
 
   ws.on('open', () => {
     console.log('[test] WS connected');
@@ -33,8 +34,12 @@ const runTest = async () => {
         .filter(b => b.type === 'text')
         .map(b => b.text)
         .join('');
-      console.log(`[test] Event: ${summary} -> "${text.slice(0, 100)}"`);
+      if (text) {
+        console.log(`[test] Assistant: "${text.slice(0, 100)}"`);
+        gotAssistantMessage = true;
+      }
 
+      // Check for sage enrichments
       if (msg._sage?.cards?.length > 0) {
         console.log(`[test] SAGE cards: ${msg._sage.cards.map(c => c.type).join(', ')}`);
       }
@@ -44,7 +49,6 @@ const runTest = async () => {
     } else if (msg.type === 'session_created') {
       sessionId = msg.sessionId;
       console.log(`[test] Session created: ${sessionId.slice(0, 8)}`);
-      // Send first message
       console.log('[test] Sending test message...');
       ws.send(JSON.stringify({
         type: 'send_message',
@@ -52,14 +56,27 @@ const runTest = async () => {
         content: 'Say hello in exactly one word. Do not use any tools.'
       }));
     } else if (msg.type === 'turn_complete') {
-      console.log(`[test] PASS: Turn completed (exit code: ${msg.exitCode})`);
+      console.log(`[test] Turn complete (exit: ${msg.exitCode})`);
+      if (gotAssistantMessage) {
+        console.log('[test] PASS: Got assistant message and turn completed');
+      } else {
+        console.log('[test] WARN: Turn completed but no assistant text received');
+      }
       ws.close();
     } else if (msg.type === 'result') {
-      console.log(`[test] Result: ${msg.result?.slice(0, 100)}`);
-    } else if (msg.type !== 'system') {
-      console.log(`[test] Event: ${summary}`);
-    } else {
+      console.log(`[test] Result: "${String(msg.result || '').slice(0, 100)}"`);
+    } else if (msg.type === 'stream_event') {
+      // Streaming delta — show text deltas
+      const event = msg.event;
+      if (event?.type === 'content_block_delta' && event?.delta?.text) {
+        process.stdout.write(event.delta.text);
+      }
+    } else if (msg.type === 'system') {
       console.log(`[test] System: ${summary}`);
+    } else if (msg.type === 'error') {
+      console.log(`[test] ERROR: ${msg.content}`);
+    } else {
+      console.log(`[test] Event: ${summary}`);
     }
   });
 

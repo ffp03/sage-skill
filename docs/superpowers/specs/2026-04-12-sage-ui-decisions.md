@@ -50,3 +50,5 @@ These were made by the agent after user signed off. **Review these.**
 25. **No syntax highlighting library in v1**: Deferred react-syntax-highlighter integration. Evidence viewer and artifact list use plain `<pre>` with monospace text. Rationale: get the core working first, add polish later.
 
 26. **CLI command requires `--verbose` flag**: Discovered that `--output-format stream-json` requires `--verbose` when used with `--print`. Updated all invocations accordingly.
+
+27. **Switched to Claude Agent SDK (decision 21 superseded)**: After investigation of claudecodeui (uses SDK directly) and happy-cli (spawns node with Claude's JS entry point), chose to use `@anthropic-ai/claude-agent-sdk` as a library instead of spawning CLI subprocess. SDK's `query()` returns an `AsyncGenerator<SDKMessage>` — true real-time streaming, no pipe issues, full tool approval control. The spawn-per-turn workaround with temp files is removed entirely. This is the approach used by the most mature Claude Code wrapper (claudecodeui).

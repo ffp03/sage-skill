@@ -1,17 +1,14 @@
-import { spawn } from 'child_process';
+import { query } from '@anthropic-ai/claude-agent-sdk';
 import { v4 as uuidv4 } from 'uuid';
-import { readFileSync, writeFileSync, mkdirSync, existsSync, watchFile, unwatchFile } from 'fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs';
 import { join } from 'path';
-import { tmpdir } from 'os';
 
 /**
- * Manages Claude Code CLI sessions using spawn-per-turn pattern.
+ * Manages Claude Code sessions using the Claude Agent SDK directly.
  *
- * Each user message spawns a new claude process:
- * - First message: `claude --print "msg" --output-format stream-json --verbose`
- * - Follow-ups: `claude --print --resume {sessionId} "msg" --output-format stream-json --verbose`
- *
- * This is more reliable than keeping a persistent subprocess with --input-format stream-json.
+ * Uses query() from @anthropic-ai/claude-agent-sdk which returns an
+ * AsyncGenerator<SDKMessage>. This avoids all subprocess/pipe issues
+ * and gives full control over tool approvals and streaming.
  */
 
 const sessions = new Map(); // sessionId -> session object
@@ -21,12 +18,13 @@ export function createSession(projectPath) {
 
   const session = {
     id,
-    claudeSessionId: null, // extracted from init event
+    claudeSessionId: null,
     projectPath,
-    proc: null,
+    queryInstance: null,
     status: 'idle', // idle | running | closed
     createdAt: new Date().toISOString(),
     lastActivity: new Date().toISOString(),
+    abortController: null,
   };
 
   sessions.set(id, session);
@@ -34,13 +32,10 @@ export function createSession(projectPath) {
 }
 
 /**
- * Send a message to a session. Spawns a claude process for this turn.
- *
- * On Windows, Node.js spawn with piped stdio doesn't receive output from
- * claude.exe (suspected buffering issue). Workaround: redirect output to
- * a temp file and poll it for new lines.
+ * Send a message to a session. Uses the Claude Agent SDK to process the turn.
+ * Events are delivered via the onEvent callback as they stream in.
  */
-export function sendMessage(sessionId, content, onEvent, onComplete) {
+export async function sendMessage(sessionId, content, onEvent, onComplete) {
   const session = sessions.get(sessionId);
   if (!session) {
     throw new Error(`Session ${sessionId} not found`);
@@ -52,104 +47,117 @@ export function sendMessage(sessionId, content, onEvent, onComplete) {
 
   session.status = 'running';
   session.lastActivity = new Date().toISOString();
+  session.abortController = new AbortController();
 
-  // Build args for execSync fallback in a worker
-  const args = ['--print', '--output-format', 'stream-json', '--verbose'];
+  const options = {
+    cwd: session.projectPath,
+    abortController: session.abortController,
+    permissionMode: 'default',
+    tools: { type: 'preset', preset: 'claude_code' },
+    systemPrompt: { type: 'preset', preset: 'claude_code' },
+  };
 
+  // Resume existing session if we have one
   if (session.claudeSessionId) {
-    args.push('--resume', session.claudeSessionId);
+    options.resume = session.claudeSessionId;
   }
 
-  args.push(content);
+  try {
+    const queryInstance = query({
+      prompt: content,
+      options,
+    });
 
-  // Output to temp file using bash (works on Git Bash / WSL)
-  const outFile = join(tmpdir(), `sage-session-${sessionId}.jsonl`).replace(/\\/g, '/');
-  writeFileSync(outFile, ''); // Clear/create
+    session.queryInstance = queryInstance;
 
-  // Use bash -c to ensure proper output redirect
-  const bashCmd = `claude ${args.map(a => `"${a.replace(/"/g, '\\"')}"`).join(' ')} > "${outFile}" 2>&1`;
+    // Stream messages from the async generator
+    for await (const message of queryInstance) {
+      session.lastActivity = new Date().toISOString();
 
-  const proc = spawn('bash', ['-c', bashCmd], {
-    cwd: session.projectPath,
-    stdio: 'ignore',
-    windowsHide: true,
-  });
-
-  session.proc = proc;
-
-  // Poll the output file for new lines
-  let bytesRead = 0;
-  let lineBuffer = '';
-
-  const pollInterval = setInterval(() => {
-    try {
-      const content = readFileSync(outFile, 'utf-8');
-      if (content.length > bytesRead) {
-        const newContent = content.slice(bytesRead);
-        bytesRead = content.length;
-
-        lineBuffer += newContent;
-        const lines = lineBuffer.split('\n');
-        lineBuffer = lines.pop() || '';
-
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          try {
-            const event = JSON.parse(line);
-            session.lastActivity = new Date().toISOString();
-
-            if (event.type === 'system' && event.subtype === 'init') {
-              session.claudeSessionId = event.session_id;
-            }
-
-            onEvent(sessionId, event);
-          } catch (e) {
-            onEvent(sessionId, { type: 'raw', content: line });
-          }
-        }
+      // Extract Claude session ID from system init message
+      if (message.type === 'system' && message.session_id) {
+        session.claudeSessionId = message.session_id;
       }
-    } catch (e) {
-      // File might not exist yet or be locked
+
+      // Forward the SDK message to the caller
+      onEvent(sessionId, sdkMessageToEvent(message));
     }
-  }, 200); // Poll every 200ms
 
-  proc.on('close', (code) => {
-    // Final poll to catch any remaining output
-    setTimeout(() => {
-      try {
-        const content = readFileSync(outFile, 'utf-8');
-        if (content.length > bytesRead) {
-          const remaining = content.slice(bytesRead);
-          const lines = (lineBuffer + remaining).split('\n');
-          for (const line of lines) {
-            if (!line.trim()) continue;
-            try {
-              const event = JSON.parse(line);
-              if (event.type === 'system' && event.subtype === 'init') {
-                session.claudeSessionId = event.session_id;
-              }
-              onEvent(sessionId, event);
-            } catch (e) {
-              onEvent(sessionId, { type: 'raw', content: line });
-            }
-          }
-        }
-      } catch (e) { /* ignore */ }
+    session.status = 'idle';
+    session.queryInstance = null;
+    onComplete(sessionId, 0);
+  } catch (error) {
+    session.status = 'idle';
+    session.queryInstance = null;
 
-      clearInterval(pollInterval);
-      session.status = 'idle';
-      session.proc = null;
-      onComplete(sessionId, code);
-    }, 500);
-  });
+    if (error.name === 'AbortError') {
+      onComplete(sessionId, -1);
+    } else {
+      onEvent(sessionId, { type: 'error', content: error.message });
+      onComplete(sessionId, 1);
+    }
+  }
+}
+
+/**
+ * Convert SDK message to a format compatible with our evidence pipeline.
+ * The pipeline expects events that look like Claude Code's stream-json output.
+ */
+function sdkMessageToEvent(message) {
+  switch (message.type) {
+    case 'assistant':
+      // Full assistant message with content blocks
+      return {
+        type: 'assistant',
+        message: {
+          content: message.message?.content || [],
+          model: message.message?.model,
+          id: message.message?.id,
+          role: 'assistant',
+          usage: message.message?.usage,
+        },
+        session_id: message.session_id,
+      };
+
+    case 'stream_event':
+      // Partial streaming event (content_block_delta, etc.)
+      return {
+        type: 'stream_event',
+        event: message.event,
+        session_id: message.session_id,
+      };
+
+    case 'result':
+      return {
+        type: 'result',
+        subtype: message.subtype,
+        result: message.result,
+        duration_ms: message.duration_ms,
+        session_id: message.session_id,
+        total_cost_usd: message.total_cost_usd,
+        usage: message.usage,
+      };
+
+    case 'system':
+      return {
+        type: 'system',
+        subtype: message.subtype,
+        session_id: message.session_id,
+        ...message,
+      };
+
+    default:
+      // Forward other message types as-is
+      return { ...message };
+  }
 }
 
 export function abortSession(sessionId) {
   const session = sessions.get(sessionId);
   if (!session) return;
 
-  if (session.proc && session.status === 'running') {
-    session.proc.kill('SIGTERM');
+  if (session.abortController) {
+    session.abortController.abort();
   }
   session.status = 'idle';
 }

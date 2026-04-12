@@ -216,35 +216,34 @@ function handleWsMessage(ws, msg) {
         sessionId: msg.sessionId,
       });
 
-      try {
-        sendMessage(
-          msg.sessionId,
-          msg.content,
-          // onEvent: process through evidence pipeline and forward
-          (sessionId, event) => {
-            const enriched = processEvent(event, projectPath, sessionId);
-            broadcastToSession(sessionId, enriched);
-          },
-          // onComplete: turn is done (process exited)
-          (sessionId, code) => {
-            broadcastToSession(sessionId, {
-              type: 'turn_complete',
-              sessionId,
-              exitCode: code,
+      // sendMessage is async — fire and forget, errors handled inside
+      sendMessage(
+        msg.sessionId,
+        msg.content,
+        // onEvent: process through evidence pipeline and forward
+        (sessionId, event) => {
+          const enriched = processEvent(event, projectPath, sessionId);
+          broadcastToSession(sessionId, enriched);
+        },
+        // onComplete: turn is done
+        (sessionId, code) => {
+          broadcastToSession(sessionId, {
+            type: 'turn_complete',
+            sessionId,
+            exitCode: code,
+          });
+          // Persist session state
+          const sess = getSession(sessionId);
+          if (sess) {
+            persistSessionMeta(projectPath, sessionId, sess.claudeSessionId, {
+              status: 'active',
+              lastActivity: new Date().toISOString(),
             });
-            // Persist session state
-            const sess = getSession(sessionId);
-            if (sess) {
-              persistSessionMeta(projectPath, sessionId, sess.claudeSessionId, {
-                status: 'active',
-                lastActivity: new Date().toISOString(),
-              });
-            }
           }
-        );
-      } catch (e) {
+        }
+      ).catch(e => {
         ws.send(JSON.stringify({ type: 'error', content: e.message }));
-      }
+      });
       break;
     }
 
