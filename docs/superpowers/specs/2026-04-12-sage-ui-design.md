@@ -37,11 +37,20 @@ Claude Code CLI (--output-format stream-json)
 
 ### Session Manager
 
-- Spawns `claude --output-format stream-json` as a child process in the project directory
+- Spawns `claude --print --input-format stream-json --output-format stream-json --verbose` as a child process in the project directory
+- Input format: `{"type":"user_message","content":"..."}` written to stdin
+- Output format: JSONL with event types: `system` (init, hooks), `assistant` (content blocks including text and tool_use), `result` (final summary)
+- Resumes sessions via `claude --print --resume {session-id} --input-format stream-json --output-format stream-json --verbose`
 - Pipes the JSON stream to the Evidence Pipeline and WebSocket
-- Receives user messages from the WebSocket and writes to Claude's stdin
-- Tracks active/past sessions per project
+- Receives user messages from the WebSocket and writes to Claude's stdin as `user_message` JSON
+- Tracks active/past sessions per project, extracts `session_id` from the `system/init` event
 - Persists session metadata to `.sage/sessions.json` in the project directory
+
+When user clicks a decision option, the wrapper sends:
+```json
+{"type":"user_message","content":"I choose option B: Restructure prompt to storytelling"}
+```
+When user types a custom message, it's sent as-is in the same format.
 
 ### Evidence Pipeline
 
@@ -197,6 +206,8 @@ defined in SKILL.md.
 ```
 
 This is invisible to the user. The user sees only the correctly formatted card.
+
+Self-correction is limited to 2 retries. If the agent fails to comply after 2 attempts, the wrapper renders the raw text as a plain chat bubble and logs a warning. This prevents infinite correction loops.
 
 ## UI/UX Layout
 
