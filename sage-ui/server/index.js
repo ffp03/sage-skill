@@ -6,6 +6,7 @@ import { dirname, join } from 'path';
 
 import {
   createSession,
+  resumeSession,
   sendMessage,
   abortSession,
   closeSession,
@@ -13,6 +14,7 @@ import {
   persistSessionMeta,
   loadSessionMeta,
   updateTabState,
+  resolveToolApproval,
 } from './sessionManager.js';
 
 import {
@@ -218,6 +220,39 @@ function handleWsMessage(ws, msg) {
       break;
     }
 
+    case 'resume_session': {
+      const projectPath = getProjectPath(msg.projectName);
+      if (!projectPath) {
+        ws.send(JSON.stringify({ type: 'error', content: 'Project not found' }));
+        return;
+      }
+
+      const { id } = resumeSession(
+        projectPath,
+        msg.claudeSessionId,
+        (sessionId, event) => {
+          const enriched = processEvent(event, projectPath, sessionId);
+          broadcastToSession(sessionId, enriched);
+        },
+        (sessionId, code) => {
+          broadcastToSession(sessionId, {
+            type: 'session_closed',
+            sessionId,
+            exitCode: code,
+          });
+        }
+      );
+
+      clientSessions.get(ws)?.add(id);
+      persistSessionMeta(projectPath, id, msg.claudeSessionId, {
+        createdAt: new Date().toISOString(),
+        status: 'active',
+      });
+
+      ws.send(JSON.stringify({ type: 'session_created', sessionId: id }));
+      break;
+    }
+
     case 'subscribe_session': {
       clientSessions.get(ws)?.add(msg.sessionId);
       break;
@@ -228,6 +263,17 @@ function handleWsMessage(ws, msg) {
         sendMessage(msg.sessionId, msg.content);
       } catch (e) {
         ws.send(JSON.stringify({ type: 'error', content: e.message }));
+      }
+      break;
+    }
+
+    case 'resolve_tool_approval': {
+      const resolved = resolveToolApproval(msg.requestId, {
+        allow: msg.allow,
+        reason: msg.reason,
+      });
+      if (!resolved) {
+        ws.send(JSON.stringify({ type: 'error', content: 'Approval request not found or expired' }));
       }
       break;
     }

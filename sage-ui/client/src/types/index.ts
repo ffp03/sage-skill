@@ -23,9 +23,15 @@ export interface SageTestSummary {
   content: string;
 }
 
+export interface PermissionRequest {
+  requestId: string;
+  toolName: string;
+  toolInput: Record<string, unknown>;
+}
+
 export interface SageCard {
-  type: 'decision' | 'test-summary';
-  data: SageDecision | SageTestSummary;
+  type: 'decision' | 'test-summary' | 'permission';
+  data: SageDecision | SageTestSummary | PermissionRequest;
 }
 
 // --- Artifact types ---

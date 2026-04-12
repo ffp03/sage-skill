@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useArtifactStore } from '../../stores/artifactStore';
 
 interface EvidenceViewerProps {
@@ -36,6 +36,14 @@ export default function EvidenceViewer({ projectName, file, lines }: EvidenceVie
   }, [projectName, file]);
 
   const fileLines = content?.split('\n') || [];
+  const highlightRef = useRef<HTMLDivElement>(null);
+
+  // Auto-scroll to highlighted lines when content loads
+  useEffect(() => {
+    if (content && highlightRef.current) {
+      highlightRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [content]);
 
   return (
     <div className="flex flex-col h-full">
@@ -70,9 +78,11 @@ export default function EvidenceViewer({ projectName, file, lines }: EvidenceVie
             {fileLines.map((line, i) => {
               const lineNum = i + 1;
               const isHighlighted = lineRange && lineNum >= lineRange.start && lineNum <= lineRange.end;
+              const isFirstHighlight = isHighlighted && lineRange && lineNum === lineRange.start;
               return (
                 <div
                   key={i}
+                  ref={isFirstHighlight ? highlightRef : undefined}
                   className={`px-3 ${
                     isHighlighted
                       ? 'bg-amber-900/40 border-l-2 border-amber-500'

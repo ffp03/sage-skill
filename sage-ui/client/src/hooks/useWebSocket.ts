@@ -1,6 +1,6 @@
 import { useRef, useCallback, useEffect } from 'react';
 import { useSessionStore } from '../stores/sessionStore';
-import type { StreamEvent, ChatMessage, SageCard } from '../types';
+import type { StreamEvent, ChatMessage, SageCard, PermissionRequest } from '../types';
 import { v4 as uuidv4 } from 'uuid';
 
 // Track which sessions have shown the init message (avoid duplicates)
@@ -61,6 +61,24 @@ export function useWebSocket() {
           timestamp: new Date().toISOString(),
         });
         break;
+
+      case 'permission_request': {
+        // Tool approval request — add as a special message with permission card data
+        const permData: PermissionRequest = {
+          requestId: (event as Record<string, unknown>).requestId as string,
+          toolName: (event as Record<string, unknown>).toolName as string,
+          toolInput: ((event as Record<string, unknown>).toolInput || {}) as Record<string, unknown>,
+        };
+        const permCard: SageCard = { type: 'permission', data: permData };
+        addMessage(sessionId, {
+          id: uuidv4(),
+          role: 'system',
+          content: '',
+          timestamp: new Date().toISOString(),
+          cards: [permCard],
+        });
+        break;
+      }
 
       case 'assistant': {
         const content = event.message?.content;

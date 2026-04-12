@@ -2,14 +2,16 @@ import type { ChatMessage as ChatMessageType } from '../../types';
 import DecisionCard from '../cards/DecisionCard';
 import TestResultCard from '../cards/TestResultCard';
 import EvidenceRef from '../cards/EvidenceRef';
+import PermissionCard from '../cards/PermissionCard';
 
 interface ChatMessageProps {
   message: ChatMessageType;
   onSendMessage?: (content: string) => void;
   onShowEvidence?: (file: string, lines: string) => void;
+  onResolvePermission?: (requestId: string, allow: boolean, reason?: string) => void;
 }
 
-export default function ChatMessage({ message, onSendMessage, onShowEvidence }: ChatMessageProps) {
+export default function ChatMessage({ message, onSendMessage, onShowEvidence, onResolvePermission }: ChatMessageProps) {
   const isUser = message.role === 'user';
   const isSystem = message.role === 'system';
 
@@ -79,6 +81,18 @@ export default function ChatMessage({ message, onSendMessage, onShowEvidence }: 
               <TestResultCard
                 key={i}
                 summary={card.data as import('../../types').SageTestSummary}
+              />
+            );
+          }
+          if (card.type === 'permission') {
+            const permData = card.data as import('../../types').PermissionRequest;
+            return (
+              <PermissionCard
+                key={i}
+                requestId={permData.requestId}
+                toolName={permData.toolName}
+                toolInput={permData.toolInput}
+                onResolve={(reqId, allow, reason) => onResolvePermission?.(reqId, allow, reason)}
               />
             );
           }

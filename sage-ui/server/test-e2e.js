@@ -55,16 +55,14 @@ const runTest = async () => {
         sessionId,
         content: 'Say hello in exactly one word. Do not use any tools.'
       }));
-    } else if (msg.type === 'turn_complete') {
-      console.log(`[test] Turn complete (exit: ${msg.exitCode})`);
+    } else if (msg.type === 'result') {
+      console.log(`[test] Result: "${String(msg.result || '').slice(0, 100)}"`);
       if (gotAssistantMessage) {
         console.log('[test] PASS: Got assistant message and turn completed');
       } else {
         console.log('[test] WARN: Turn completed but no assistant text received');
       }
       ws.close();
-    } else if (msg.type === 'result') {
-      console.log(`[test] Result: "${String(msg.result || '').slice(0, 100)}"`);
     } else if (msg.type === 'stream_event') {
       // Streaming delta — show text deltas
       const event = msg.event;

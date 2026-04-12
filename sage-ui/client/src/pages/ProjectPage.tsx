@@ -13,7 +13,7 @@ export default function ProjectPage() {
   const { name } = useParams<{ name: string }>();
   const projectName = name || '';
 
-  const { createSession, sendMessage } = useWebSocket();
+  const { createSession, sendMessage, send } = useWebSocket();
   const {
     messages,
     activeSessionId,
@@ -99,6 +99,10 @@ export default function ProjectPage() {
     setActiveEvidence({ file, lines });
   }, [setActiveEvidence]);
 
+  const handleResolvePermission = useCallback((requestId: string, allow: boolean, reason?: string) => {
+    send({ type: 'resolve_tool_approval', requestId, allow, reason });
+  }, [send]);
+
   const currentMessages = activeSessionId ? messages[activeSessionId] || [] : [];
   const currentStatus = activeSessionId ? sessionStatus[activeSessionId] : undefined;
 
@@ -138,6 +142,7 @@ export default function ProjectPage() {
                 messages={currentMessages}
                 onSendMessage={handleSendMessage}
                 onShowEvidence={handleShowEvidence}
+                onResolvePermission={handleResolvePermission}
               />
               <ChatInput
                 onSend={handleSendMessage}

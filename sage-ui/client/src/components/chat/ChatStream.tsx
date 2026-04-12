@@ -6,9 +6,10 @@ interface ChatStreamProps {
   messages: ChatMessage[];
   onSendMessage?: (content: string) => void;
   onShowEvidence?: (file: string, lines: string) => void;
+  onResolvePermission?: (requestId: string, allow: boolean, reason?: string) => void;
 }
 
-export default function ChatStream({ messages, onSendMessage, onShowEvidence }: ChatStreamProps) {
+export default function ChatStream({ messages, onSendMessage, onShowEvidence, onResolvePermission }: ChatStreamProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -31,6 +32,7 @@ export default function ChatStream({ messages, onSendMessage, onShowEvidence }: 
           message={msg}
           onSendMessage={onSendMessage}
           onShowEvidence={onShowEvidence}
+          onResolvePermission={onResolvePermission}
         />
       ))}
       <div ref={bottomRef} />

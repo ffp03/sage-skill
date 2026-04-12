@@ -15,6 +15,85 @@ import { join } from 'path';
  */
 
 const sessions = new Map(); // sessionId -> session object
+const pendingApprovals = new Map(); // requestId -> { resolve, reject, sessionId }
+
+const CORRECTION_MESSAGE = `[SAGE Protocol] Your last message contained what appears to be a decision point but didn't use the <sage:decision> format. Please reformat your response using the SAGE output protocol:
+
+<sage:decision>
+<context>Brief description of the situation</context>
+<option key="A" label="Short label">
+Description with evidence references.
+<ref file="path/to/file" lines="start-end"/>
+</option>
+</sage:decision>
+
+Also use <sage:ref file="..." lines="..."/> for inline evidence and <sage:test-summary tag="...">...</sage:test-summary> for test results.`;
+
+/**
+ * Detect if assistant text contains an unformatted decision point.
+ * Returns true if it looks like a decision but doesn't use XML tags.
+ */
+function needsProtocolCorrection(text) {
+  if (!text) return false;
+
+  // Already has sage protocol tags — no correction needed
+  if (text.includes('<sage:decision>')) return false;
+
+  // Check for common decision point patterns
+  const hasDecisionMarker = /DECISION\s*POINT/i.test(text) ||
+    /⏸\s*DECISION/i.test(text);
+
+  const hasNumberedOptions = /\b[A-C]\)\s+\w/.test(text) &&
+    (/\bOption\s+[A-C]/i.test(text) || /choose|select|pick/i.test(text));
+
+  return hasDecisionMarker || hasNumberedOptions;
+}
+
+/**
+ * Handle tool approval request. Sends a permission_request event to the
+ * UI via the session's onEvent callback and waits for the user to respond.
+ */
+function handleToolApproval(session, toolName, toolInput) {
+  const requestId = uuidv4();
+
+  // Send permission request to the frontend
+  session.onEvent(session.id, {
+    type: 'permission_request',
+    requestId,
+    toolName,
+    toolInput,
+    session_id: session.claudeSessionId,
+  });
+
+  // Return a promise that resolves when the user responds
+  return new Promise((resolve, reject) => {
+    pendingApprovals.set(requestId, {
+      resolve,
+      reject,
+      sessionId: session.id,
+    });
+
+    // Timeout after 5 minutes
+    setTimeout(() => {
+      if (pendingApprovals.has(requestId)) {
+        pendingApprovals.delete(requestId);
+        resolve({ allow: false, reason: 'Approval timed out' });
+      }
+    }, 300000);
+  });
+}
+
+/**
+ * Resolve a pending tool approval from the UI.
+ */
+export function resolveToolApproval(requestId, decision) {
+  const pending = pendingApprovals.get(requestId);
+  if (!pending) return false;
+
+  pendingApprovals.delete(requestId);
+  pending.resolve(decision);
+  return true;
+}
 
 /**
  * A pushable async iterable. Call push(value) to enqueue a message,
@@ -100,12 +179,17 @@ export function createSession(projectPath, onEvent, onClose) {
   return { id };
 }
 
-async function startQuery(session) {
+async function startQuery(session, extraOptions = {}) {
   const options = {
     cwd: session.projectPath,
     permissionMode: 'default',
     tools: { type: 'preset', preset: 'claude_code' },
     systemPrompt: { type: 'preset', preset: 'claude_code' },
+    // Tool approval callback — sends permission requests to the UI
+    canUseTool: async (toolName, toolInput) => {
+      return handleToolApproval(session, toolName, toolInput);
+    },
+    ...extraOptions,
   };
 
   const queryInstance = query({
@@ -114,6 +198,10 @@ async function startQuery(session) {
   });
 
   session.queryInstance = queryInstance;
+
+  // Track self-correction retries per turn
+  let correctionRetries = 0;
+  const MAX_CORRECTIONS = 2;
 
   // Stream messages from the async generator
   for await (const message of queryInstance) {
@@ -127,6 +215,31 @@ async function startQuery(session) {
     // Detect turn completion — result message means the agent finished a turn
     if (message.type === 'result') {
       session.status = 'idle';
+      correctionRetries = 0; // reset for next turn
+    }
+
+    // Self-correction: detect malformed decision points
+    if (message.type === 'assistant' && message.message?.content) {
+      const text = message.message.content
+        .filter(b => b.type === 'text')
+        .map(b => b.text)
+        .join('');
+
+      if (needsProtocolCorrection(text) && correctionRetries < MAX_CORRECTIONS) {
+        correctionRetries++;
+        console.log(`[session ${session.id.slice(0, 8)}] Protocol correction attempt ${correctionRetries}`);
+        // Suppress the malformed message and inject correction
+        session.inputStream.push({
+          type: 'user',
+          message: {
+            role: 'user',
+            content: CORRECTION_MESSAGE,
+          },
+          parent_tool_use_id: null,
+          isSynthetic: true,
+        });
+        continue; // skip forwarding the malformed message
+      }
     }
 
     session.onEvent(session.id, sdkMessageToEvent(message));
@@ -135,6 +248,39 @@ async function startQuery(session) {
   // Query ended (stream closed or process exited)
   session.status = 'closed';
   session.onClose(session.id, 0);
+}
+
+/**
+ * Resume an existing Claude session by creating a new SAGE session
+ * that starts with options.resume pointing to the old Claude session ID.
+ */
+export function resumeSession(projectPath, claudeSessionId, onEvent, onClose) {
+  const id = uuidv4();
+  const inputStream = new PushableStream();
+
+  const session = {
+    id,
+    claudeSessionId, // pre-set from the saved session
+    projectPath,
+    queryInstance: null,
+    inputStream,
+    status: 'idle',
+    createdAt: new Date().toISOString(),
+    lastActivity: new Date().toISOString(),
+    onEvent,
+    onClose,
+  };
+
+  sessions.set(id, session);
+
+  // Start query with resume option
+  startQuery(session, { resume: claudeSessionId }).catch((err) => {
+    console.error(`[session ${id.slice(0, 8)}] Resume error:`, err.message);
+    session.status = 'closed';
+    onClose(id, 1);
+  });
+
+  return { id };
 }
 
 /**
