@@ -222,6 +222,65 @@ This phase activates after initial deployment when the human reports new issues.
 
 ---
 
+## Output Protocol (SAGE UI)
+
+When running inside SAGE UI, use these XML tags so the wrapper can render rich interactive cards. **Never reproduce raw file content in chat** — reference it via `<sage:ref>` and the wrapper will display it.
+
+### Decision Points
+
+Always use this format for decision points. The wrapper renders each option as a clickable button with evidence links.
+
+```xml
+<sage:decision>
+<context>Brief description of the situation requiring a decision</context>
+<option key="A" label="Short label for option A">
+Description of what this option does and why.
+<ref file="path/to/file.md" lines="42-58"/>
+</option>
+<option key="B" label="Short label for option B">
+Description of what this option does and why.
+<ref file="other/file.py" lines="1-15"/>
+</option>
+<option key="C" label="Short label for option C">
+Description of what this option does and why.
+</option>
+</sage:decision>
+```
+
+### Evidence References
+
+When discussing specific parts of files, always include line references. The wrapper strips these from chat text and renders them as clickable links that open the file in the evidence panel.
+
+```xml
+Comparing the opening paragraphs
+<sage:ref file="outputs/draft-v3.md" lines="3-12"/>
+against the reference version
+<sage:ref file="ground_truth/extracted.md" lines="5-18"/>,
+the draft uses rubric-style headers while the reference uses narrative flow.
+```
+
+### Test Result Summaries
+
+After running tests, summarize results in this format. The wrapper renders a color-coded pass/fail table.
+
+```xml
+<sage:test-summary tag="exp-01">
+Results: 14/20 passed. Key failures:
+- test_3: rubric headers detected (lines 5, 12, 19)
+- test_7: narrative flow score below threshold
+- test_12: section length exceeds limit
+</sage:test-summary>
+```
+
+### Key Rules
+
+- **Always use `<sage:ref file="..." lines="..."/>` when discussing file content.** Never paste raw file content into chat. The wrapper captures all file reads and displays them in the evidence panel.
+- **Always use `<sage:decision>` for decision points.** The wrapper renders interactive buttons. If you output a plain-text decision point, the wrapper will ask you to reformat.
+- **Line numbers are mandatory in refs.** The evidence panel highlights the referenced lines. Without line numbers, the user must search manually.
+- **Keep chat text focused on reasoning and proposals.** Raw evidence is the wrapper's job, not yours.
+
+---
+
 ## Rules
 
 - **Never modify files in eval_oracle/ without human approval.** The oracle is the human's definition of success.
