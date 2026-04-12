@@ -3,19 +3,21 @@ import { useSessionStore } from '../stores/sessionStore';
 import type { StreamEvent, ChatMessage, SageCard } from '../types';
 import { v4 as uuidv4 } from 'uuid';
 
-// Track streaming assistant message being built
-const streamingMessages = new Map<string, ChatMessage>();
-
 export function useWebSocket() {
   const wsRef = useRef<WebSocket | null>(null);
-  const { addMessage, appendToLastMessage, addArtifact, setSessionStatus } =
+  const { addMessage, addArtifact, setSessionStatus } =
     useSessionStore();
 
   const connect = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) return;
 
+    // In dev mode (Vite on :3000), connect directly to server on :3001
+    // In production, server serves the client, so same host works
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+    const host = window.location.port === '3000'
+      ? window.location.hostname + ':3001'
+      : window.location.host;
+    const ws = new WebSocket(`${protocol}//${host}`);
 
     ws.onopen = () => {
       console.log('[sage-ui] WebSocket connected');
@@ -54,7 +56,6 @@ export function useWebSocket() {
       case 'turn_complete':
         // Turn is done — session is idle, ready for next message
         setSessionStatus(sessionId, 'connecting'); // "idle" state
-        streamingMessages.delete(sessionId);
         break;
 
       case 'session_closed':
@@ -65,23 +66,21 @@ export function useWebSocket() {
           content: `Session ended (exit code: ${event.exitCode})`,
           timestamp: new Date().toISOString(),
         });
-        streamingMessages.delete(sessionId);
         break;
 
       case 'assistant': {
         // Claude Code sends assistant messages with content blocks
         const content = event.message?.content;
-        if (!content) break;
+        if (!content || !Array.isArray(content)) break;
 
         const cards: SageCard[] = event._sage?.cards || [];
         const refs = event._sage?.refs || [];
 
-        // Extract text from content blocks
+        // Extract text from content blocks (skip thinking blocks)
         let textContent = '';
         for (const block of content) {
-          if (block.type === 'text') {
-            // Use cleaned text if available (sage tags stripped)
-            textContent += event._sage?.cleanText ?? block.text ?? '';
+          if (block.type === 'text' && block.text) {
+            textContent += event._sage?.cleanText ?? block.text;
           }
         }
 
@@ -92,31 +91,17 @@ export function useWebSocket() {
           }
         }
 
-        // Create or update the assistant message
+        // Always create a new assistant message for each assistant event
         if (textContent || cards.length > 0) {
-          const existing = streamingMessages.get(sessionId);
-          if (existing) {
-            // Append to existing streaming message
-            existing.content += textContent;
-            if (cards.length > 0) {
-              existing.cards = [...(existing.cards || []), ...cards];
-            }
-            if (refs.length > 0) {
-              existing.refs = [...(existing.refs || []), ...refs];
-            }
-            appendToLastMessage(sessionId, ''); // trigger re-render
-          } else {
-            const msg: ChatMessage = {
-              id: uuidv4(),
-              role: 'assistant',
-              content: textContent,
-              timestamp: new Date().toISOString(),
-              cards: cards.length > 0 ? cards : undefined,
-              refs: refs.length > 0 ? refs : undefined,
-            };
-            streamingMessages.set(sessionId, msg);
-            addMessage(sessionId, msg);
-          }
+          const msg: ChatMessage = {
+            id: uuidv4(),
+            role: 'assistant',
+            content: textContent,
+            timestamp: new Date().toISOString(),
+            cards: cards.length > 0 ? cards : undefined,
+            refs: refs.length > 0 ? refs : undefined,
+          };
+          addMessage(sessionId, msg);
         }
         break;
       }
@@ -124,7 +109,6 @@ export function useWebSocket() {
       case 'result':
         // Turn complete — session is idle, ready for next message
         setSessionStatus(sessionId, 'connecting'); // "idle" state
-        streamingMessages.delete(sessionId);
         break;
 
       case 'system':
@@ -148,7 +132,7 @@ export function useWebSocket() {
         });
         break;
     }
-  }, [addMessage, appendToLastMessage, addArtifact, setSessionStatus]);
+  }, [addMessage, addArtifact, setSessionStatus]);
 
   const send = useCallback((message: Record<string, unknown>) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -168,8 +152,6 @@ export function useWebSocket() {
       content,
       timestamp: new Date().toISOString(),
     });
-    // Clear streaming state for new response
-    streamingMessages.delete(sessionId);
     send({ type: 'send_message', sessionId, content });
   }, [send, addMessage]);
 
