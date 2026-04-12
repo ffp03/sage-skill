@@ -180,8 +180,30 @@ function handleWsMessage(ws, msg) {
         return;
       }
 
-      // Create session (no subprocess spawned yet — that happens on first message)
-      const { id } = createSession(projectPath);
+      // Create session with persistent streaming query
+      const { id } = createSession(
+        projectPath,
+        // onEvent: process through evidence pipeline and forward
+        (sessionId, event) => {
+          const enriched = processEvent(event, projectPath, sessionId);
+          broadcastToSession(sessionId, enriched);
+        },
+        // onClose: query ended
+        (sessionId, code) => {
+          broadcastToSession(sessionId, {
+            type: 'session_closed',
+            sessionId,
+            exitCode: code,
+          });
+          const sess = getSession(sessionId);
+          if (sess) {
+            persistSessionMeta(projectPath, sessionId, sess.claudeSessionId, {
+              status: 'closed',
+              lastActivity: new Date().toISOString(),
+            });
+          }
+        }
+      );
 
       // Subscribe this client to the session
       clientSessions.get(ws)?.add(id);
@@ -202,48 +224,11 @@ function handleWsMessage(ws, msg) {
     }
 
     case 'send_message': {
-      const session = getSession(msg.sessionId);
-      if (!session) {
-        ws.send(JSON.stringify({ type: 'error', content: 'Session not found' }));
-        return;
-      }
-
-      const projectPath = session.projectPath;
-
-      // Notify clients that processing has started
-      broadcastToSession(msg.sessionId, {
-        type: 'processing_started',
-        sessionId: msg.sessionId,
-      });
-
-      // sendMessage is async — fire and forget, errors handled inside
-      sendMessage(
-        msg.sessionId,
-        msg.content,
-        // onEvent: process through evidence pipeline and forward
-        (sessionId, event) => {
-          const enriched = processEvent(event, projectPath, sessionId);
-          broadcastToSession(sessionId, enriched);
-        },
-        // onComplete: turn is done
-        (sessionId, code) => {
-          broadcastToSession(sessionId, {
-            type: 'turn_complete',
-            sessionId,
-            exitCode: code,
-          });
-          // Persist session state
-          const sess = getSession(sessionId);
-          if (sess) {
-            persistSessionMeta(projectPath, sessionId, sess.claudeSessionId, {
-              status: 'active',
-              lastActivity: new Date().toISOString(),
-            });
-          }
-        }
-      ).catch(e => {
+      try {
+        sendMessage(msg.sessionId, msg.content);
+      } catch (e) {
         ws.send(JSON.stringify({ type: 'error', content: e.message }));
-      });
+      }
       break;
     }
 

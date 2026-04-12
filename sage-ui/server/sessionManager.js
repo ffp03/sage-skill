@@ -4,109 +4,171 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs';
 import { join } from 'path';
 
 /**
- * Manages Claude Code sessions using the Claude Agent SDK directly.
+ * Manages Claude Code sessions using the Claude Agent SDK in persistent
+ * streaming mode.
  *
- * Uses query() from @anthropic-ai/claude-agent-sdk which returns an
- * AsyncGenerator<SDKMessage>. This avoids all subprocess/pipe issues
- * and gives full control over tool approvals and streaming.
+ * Instead of calling query() per turn (which restarts the process each time),
+ * we pass an AsyncIterable<SDKUserMessage> as the prompt. The query stays
+ * alive and processes messages as they are pushed into the stream.
+ *
+ * This eliminates the ~10s startup latency between turns.
  */
 
 const sessions = new Map(); // sessionId -> session object
 
-export function createSession(projectPath) {
+/**
+ * A pushable async iterable. Call push(value) to enqueue a message,
+ * and the consumer (the SDK) will receive it via for-await-of.
+ */
+class PushableStream {
+  constructor() {
+    this._queue = [];
+    this._resolve = null;
+    this._done = false;
+  }
+
+  push(value) {
+    if (this._done) return;
+    if (this._resolve) {
+      // Consumer is waiting — deliver immediately
+      const resolve = this._resolve;
+      this._resolve = null;
+      resolve({ value, done: false });
+    } else {
+      // Consumer not waiting — buffer it
+      this._queue.push(value);
+    }
+  }
+
+  end() {
+    this._done = true;
+    if (this._resolve) {
+      const resolve = this._resolve;
+      this._resolve = null;
+      resolve({ value: undefined, done: true });
+    }
+  }
+
+  [Symbol.asyncIterator]() {
+    return this;
+  }
+
+  next() {
+    if (this._queue.length > 0) {
+      return Promise.resolve({ value: this._queue.shift(), done: false });
+    }
+    if (this._done) {
+      return Promise.resolve({ value: undefined, done: true });
+    }
+    // Wait for next push
+    return new Promise((resolve) => {
+      this._resolve = resolve;
+    });
+  }
+}
+
+/**
+ * Create a session and start the persistent query.
+ * The query stays alive until the session is closed.
+ */
+export function createSession(projectPath, onEvent, onClose) {
   const id = uuidv4();
+  const inputStream = new PushableStream();
 
   const session = {
     id,
     claudeSessionId: null,
     projectPath,
     queryInstance: null,
+    inputStream,
     status: 'idle', // idle | running | closed
     createdAt: new Date().toISOString(),
     lastActivity: new Date().toISOString(),
-    abortController: null,
+    onEvent,
+    onClose,
   };
 
   sessions.set(id, session);
+
+  // Start the persistent query in the background
+  startQuery(session).catch((err) => {
+    console.error(`[session ${id.slice(0, 8)}] Query error:`, err.message);
+    session.status = 'closed';
+    onClose(id, 1);
+  });
+
   return { id };
 }
 
-/**
- * Send a message to a session. Uses the Claude Agent SDK to process the turn.
- * Events are delivered via the onEvent callback as they stream in.
- */
-export async function sendMessage(sessionId, content, onEvent, onComplete) {
-  const session = sessions.get(sessionId);
-  if (!session) {
-    throw new Error(`Session ${sessionId} not found`);
-  }
-
-  if (session.status === 'running') {
-    throw new Error(`Session ${sessionId} is already processing a message`);
-  }
-
-  session.status = 'running';
-  session.lastActivity = new Date().toISOString();
-  session.abortController = new AbortController();
-
+async function startQuery(session) {
   const options = {
     cwd: session.projectPath,
-    abortController: session.abortController,
     permissionMode: 'default',
     tools: { type: 'preset', preset: 'claude_code' },
     systemPrompt: { type: 'preset', preset: 'claude_code' },
   };
 
-  // Resume existing session if we have one
-  if (session.claudeSessionId) {
-    options.resume = session.claudeSessionId;
-  }
+  const queryInstance = query({
+    prompt: session.inputStream,
+    options,
+  });
 
-  try {
-    const queryInstance = query({
-      prompt: content,
-      options,
-    });
+  session.queryInstance = queryInstance;
 
-    session.queryInstance = queryInstance;
+  // Stream messages from the async generator
+  for await (const message of queryInstance) {
+    session.lastActivity = new Date().toISOString();
 
-    // Stream messages from the async generator
-    for await (const message of queryInstance) {
-      session.lastActivity = new Date().toISOString();
-
-      // Extract Claude session ID from system init message
-      if (message.type === 'system' && message.session_id) {
-        session.claudeSessionId = message.session_id;
-      }
-
-      // Forward the SDK message to the caller
-      onEvent(sessionId, sdkMessageToEvent(message));
+    // Extract Claude session ID from system init
+    if (message.type === 'system' && message.session_id) {
+      session.claudeSessionId = message.session_id;
     }
 
-    session.status = 'idle';
-    session.queryInstance = null;
-    onComplete(sessionId, 0);
-  } catch (error) {
-    session.status = 'idle';
-    session.queryInstance = null;
-
-    if (error.name === 'AbortError') {
-      onComplete(sessionId, -1);
-    } else {
-      onEvent(sessionId, { type: 'error', content: error.message });
-      onComplete(sessionId, 1);
+    // Detect turn completion — result message means the agent finished a turn
+    if (message.type === 'result') {
+      session.status = 'idle';
     }
+
+    session.onEvent(session.id, sdkMessageToEvent(message));
   }
+
+  // Query ended (stream closed or process exited)
+  session.status = 'closed';
+  session.onClose(session.id, 0);
+}
+
+/**
+ * Send a user message into the persistent query stream.
+ */
+export function sendMessage(sessionId, content) {
+  const session = sessions.get(sessionId);
+  if (!session) {
+    throw new Error(`Session ${sessionId} not found`);
+  }
+  if (session.status === 'closed') {
+    throw new Error(`Session ${sessionId} is closed`);
+  }
+
+  session.status = 'running';
+  session.lastActivity = new Date().toISOString();
+
+  // Push a user message into the stream
+  session.inputStream.push({
+    type: 'user',
+    message: {
+      role: 'user',
+      content: content,
+    },
+    parent_tool_use_id: null,
+  });
 }
 
 /**
  * Convert SDK message to a format compatible with our evidence pipeline.
- * The pipeline expects events that look like Claude Code's stream-json output.
  */
 function sdkMessageToEvent(message) {
   switch (message.type) {
     case 'assistant':
-      // Full assistant message with content blocks
       return {
         type: 'assistant',
         message: {
@@ -120,7 +182,6 @@ function sdkMessageToEvent(message) {
       };
 
     case 'stream_event':
-      // Partial streaming event (content_block_delta, etc.)
       return {
         type: 'stream_event',
         event: message.event,
@@ -147,7 +208,6 @@ function sdkMessageToEvent(message) {
       };
 
     default:
-      // Forward other message types as-is
       return { ...message };
   }
 }
@@ -156,17 +216,15 @@ export function abortSession(sessionId) {
   const session = sessions.get(sessionId);
   if (!session) return;
 
-  if (session.abortController) {
-    session.abortController.abort();
+  if (session.queryInstance) {
+    session.queryInstance.close();
   }
-  session.status = 'idle';
+  session.inputStream.end();
+  session.status = 'closed';
 }
 
 export function closeSession(sessionId) {
-  const session = sessions.get(sessionId);
-  if (!session) return;
   abortSession(sessionId);
-  session.status = 'closed';
 }
 
 export function getSession(sessionId) {
@@ -184,9 +242,8 @@ export function getAllSessions() {
   }));
 }
 
-/**
- * Persist session metadata to project's .sage/sessions.json
- */
+// --- Persistence helpers (unchanged) ---
+
 export function persistSessionMeta(projectPath, sessionId, claudeSessionId, meta = {}) {
   const sageDir = join(projectPath, '.sage');
   const sessionsFile = join(sageDir, 'sessions.json');
@@ -199,9 +256,7 @@ export function persistSessionMeta(projectPath, sessionId, claudeSessionId, meta
   if (existsSync(sessionsFile)) {
     try {
       data = JSON.parse(readFileSync(sessionsFile, 'utf-8'));
-    } catch (e) {
-      // corrupted file, start fresh
-    }
+    } catch (e) { /* start fresh */ }
   }
 
   const idx = data.sessions.findIndex(s => s.id === sessionId);

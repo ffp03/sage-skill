@@ -122,7 +122,8 @@ export function useWebSocket() {
       }
 
       case 'result':
-        // Final result — clear streaming state
+        // Turn complete — session is idle, ready for next message
+        setSessionStatus(sessionId, 'connecting'); // "idle" state
         streamingMessages.delete(sessionId);
         break;
 
