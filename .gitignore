@@ -7,3 +7,4 @@ build/
 results.tsv
 run.log
 eval_oracle/.sage_report.json
+.sage/

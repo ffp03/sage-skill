@@ -6,9 +6,9 @@ import { dirname, join } from 'path';
 
 import {
   createSession,
-  resumeSession,
   sendMessage,
   abortSession,
+  closeSession,
   getSession,
   persistSessionMeta,
   loadSessionMeta,
@@ -180,30 +180,8 @@ function handleWsMessage(ws, msg) {
         return;
       }
 
-      const { id } = createSession(
-        projectPath,
-        // onEvent: process through evidence pipeline and forward to subscribed clients
-        (sessionId, event) => {
-          const enriched = processEvent(event, projectPath, sessionId);
-          broadcastToSession(sessionId, enriched);
-        },
-        // onClose: notify subscribed clients
-        (sessionId, code) => {
-          broadcastToSession(sessionId, {
-            type: 'session_closed',
-            sessionId,
-            exitCode: code,
-          });
-          // Persist final session state
-          const session = getSession(sessionId);
-          if (session) {
-            persistSessionMeta(projectPath, sessionId, session.claudeSessionId, {
-              status: 'closed',
-              lastActivity: new Date().toISOString(),
-            });
-          }
-        }
-      );
+      // Create session (no subprocess spawned yet — that happens on first message)
+      const { id } = createSession(projectPath);
 
       // Subscribe this client to the session
       clientSessions.get(ws)?.add(id);
@@ -218,42 +196,52 @@ function handleWsMessage(ws, msg) {
       break;
     }
 
-    case 'resume_session': {
-      const projectPath = getProjectPath(msg.projectName);
-      if (!projectPath) {
-        ws.send(JSON.stringify({ type: 'error', content: 'Project not found' }));
-        return;
-      }
-
-      const { id } = resumeSession(
-        projectPath,
-        msg.claudeSessionId,
-        (sessionId, event) => {
-          const enriched = processEvent(event, projectPath, sessionId);
-          broadcastToSession(sessionId, enriched);
-        },
-        (sessionId, code) => {
-          broadcastToSession(sessionId, {
-            type: 'session_closed',
-            sessionId,
-            exitCode: code,
-          });
-        }
-      );
-
-      clientSessions.get(ws)?.add(id);
-      ws.send(JSON.stringify({ type: 'session_created', sessionId: id }));
-      break;
-    }
-
     case 'subscribe_session': {
       clientSessions.get(ws)?.add(msg.sessionId);
       break;
     }
 
     case 'send_message': {
+      const session = getSession(msg.sessionId);
+      if (!session) {
+        ws.send(JSON.stringify({ type: 'error', content: 'Session not found' }));
+        return;
+      }
+
+      const projectPath = session.projectPath;
+
+      // Notify clients that processing has started
+      broadcastToSession(msg.sessionId, {
+        type: 'processing_started',
+        sessionId: msg.sessionId,
+      });
+
       try {
-        sendMessage(msg.sessionId, msg.content);
+        sendMessage(
+          msg.sessionId,
+          msg.content,
+          // onEvent: process through evidence pipeline and forward
+          (sessionId, event) => {
+            const enriched = processEvent(event, projectPath, sessionId);
+            broadcastToSession(sessionId, enriched);
+          },
+          // onComplete: turn is done (process exited)
+          (sessionId, code) => {
+            broadcastToSession(sessionId, {
+              type: 'turn_complete',
+              sessionId,
+              exitCode: code,
+            });
+            // Persist session state
+            const sess = getSession(sessionId);
+            if (sess) {
+              persistSessionMeta(projectPath, sessionId, sess.claudeSessionId, {
+                status: 'active',
+                lastActivity: new Date().toISOString(),
+              });
+            }
+          }
+        );
       } catch (e) {
         ws.send(JSON.stringify({ type: 'error', content: e.message }));
       }

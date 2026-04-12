@@ -47,6 +47,16 @@ export function useWebSocket() {
         setSessionStatus(sessionId, 'active');
         break;
 
+      case 'processing_started':
+        setSessionStatus(sessionId, 'active');
+        break;
+
+      case 'turn_complete':
+        // Turn is done — session is idle, ready for next message
+        setSessionStatus(sessionId, 'connecting'); // "idle" state
+        streamingMessages.delete(sessionId);
+        break;
+
       case 'session_closed':
         setSessionStatus(sessionId, 'closed');
         addMessage(sessionId, {
