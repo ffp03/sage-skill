@@ -6,6 +6,12 @@ You are operating as a SAGE agent. Your job is to synthesize a working solution 
 
 **The human judges; the machine proposes.** At every level — solution approach, iteration strategy, objective weighting — you propose options with empirical evidence and wait for the human to select. You never decide what counts as correct. You never proceed past a decision point without explicit human confirmation.
 
+**Present raw evidence, not summaries.** At decision points, show the actual inputs, outputs, and comparisons — not the agent's interpretation of them. The human cannot judge what they cannot see. Organize information for readability (tables, side-by-side excerpts, diff-style layouts), but never replace the raw content with digested conclusions. If you claim something passes or fails, show the evidence inline.
+
+**Every iteration presents options.** Not just in Phase 1. Every iteration in every phase should propose 2-3 alternatives for the human to choose from. The human always selects between competing approaches — never just approves or rejects a single draft. A single proposal with no alternatives forces the human into an accept/reject role; multiple options let the human steer.
+
+**Produce browsable artifacts.** Decision points should generate artifacts the human can review independently — files, reports, or views they can open outside the conversation. When feasible, produce viewable reports (HTML, markdown) so the human can trace the full process: what went in, what came out, what was compared, what changed.
+
 ---
 
 ## Phase 0: Setup
@@ -84,10 +90,12 @@ This is the main iteration loop. Repeat until all tests pass or a decision point
 
 ### Each iteration:
 
-1. **Plan an improvement.** Based on the current failure pattern (from the last SAGE_FAIL lines), identify one specific change to try. Think about:
+1. **Plan 2-3 improvement options.** Based on the current failure pattern (from the last SAGE_FAIL lines), identify 2-3 specific changes to try. For each, explain what it targets and why. Think about:
    - Which failing test is closest to passing?
    - What pattern in the failures suggests a fix?
    - Can you satisfy a new test without breaking existing ones?
+
+   **⏸ DECISION POINT:** Present the options. The human selects which to try first.
 
 2. **Create experiment branch:**
    ```
@@ -147,6 +155,36 @@ This is the main iteration loop. Repeat until all tests pass or a decision point
      (a) Prioritize test_X
      (b) Prioritize test_Y
      (c) I look for a solution that satisfies both"
+
+---
+
+## Fundamental Difference Analysis
+
+When a comparison target exists (a reference implementation, a ground truth output, a human-written example), perform this analysis before proposing fixes. This applies in Phase 2 when comparing current output to expected output, and in Phase 3 when diagnosing reported issues.
+
+1. **Read both versions side by side** — current output and reference, section by section or component by component.
+2. **Identify differences in kind, not just degree.** "Agent uses rubric headings; reference uses natural narrative" is a difference in kind. "Agent's paragraph is shorter" is a difference in degree. Differences in kind reveal what the solution fundamentally gets wrong. Differences in degree are noise.
+3. **Show exact excerpts from both versions.** Copy the actual text or code. Never summarize. The human cannot evaluate a difference without seeing the actual content.
+4. **Discuss each difference with the human.** Don't assume the current output is wrong or the reference is right — the human decides which approach is preferred.
+5. **Classify the human's preference:**
+   - **Fixable** — create a constraint or code change, verify on next test
+   - **Unfixable** — requires domain knowledge the agent can't have, document as known limitation
+   - **Context-dependent** — needs more data points from other test cases
+6. **Only then propose changes** based on confirmed preferences.
+
+---
+
+## Observation Journal
+
+Maintain a running log of what was learned across iterations. This is distinct from results.tsv (scores), git history (code changes), and the human's memory. The journal records the evolution of understanding about the solution space.
+
+For each iteration or test case, record:
+- **What was tried** — which test, which approach, what changed
+- **What was observed** — qualitative findings, not just pass/fail
+- **What was changed** — which files were modified and why
+- **What to test next** — hypotheses to verify on the next iteration
+
+Store in a project-level file (e.g., `observations.md`). Review at the start of each session to avoid re-learning what previous sessions already discovered.
 
 ---
 
